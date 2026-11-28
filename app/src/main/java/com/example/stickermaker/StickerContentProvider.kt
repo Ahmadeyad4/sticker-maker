@@ -55,7 +55,7 @@ class StickerContentProvider : ContentProvider() {
         )
         val c = MatrixCursor(cols)
         packs.forEach {
-            c.addRow(arrayOf<Any>(it.id, it.name, it.publisher, it.trayFile, "", "", "", "", "", "", "1", 0, if (it.animated) 1 else 0))
+            c.addRow(arrayOf<Any>(it.id, it.name, it.publisher, it.trayFile, "", "", "", "", "", "", it.version.toString(), 0, if (it.animated) 1 else 0))
         }
         return c
     }

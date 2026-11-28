@@ -3,6 +3,7 @@ package com.example.stickermaker
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -10,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextDirection
@@ -98,10 +101,12 @@ class MainActivity : ComponentActivity() {
         var startUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
         var startLink by remember { mutableStateOf("") }
         var tgTarget by remember { mutableStateOf<TgSetRef?>(null) }
+        var editTarget by remember { mutableStateOf<StickerPack?>(null) }
 
         val goBack: () -> Unit = {
-            val next = if (mode == "telegram" && tgTarget != null) "manage" else "home"
+            val next = if ((mode == "telegram" && tgTarget != null) || mode == "edit") "manage" else "home"
             tgTarget = null
+            editTarget = null
             startUris = emptyList()
             startLink = ""
             status = ""
@@ -122,10 +127,12 @@ class MainActivity : ComponentActivity() {
         CompositionLocalProvider(
             LocalLayoutDirection provides (if (Lang.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr),
         ) {
-            key(startUris, startLink, tgTarget) {
+            key(startUris, startLink, tgTarget, editTarget) {
                 when (mode) {
                     "whatsapp" -> WhatsAppScreen(startUris, goBack)
-                    "import" -> ImportScreen(startLink, goBack)
+                    "import" -> ImportScreen(startLink, goBack) { mode = "telegram" }
+                    "download" -> DownloadScreen(goBack) { mode = "telegram" }
+                    "edit" -> editTarget?.let { EditPackScreen(it, goBack) } ?: HomeScreen { mode = it }
                     "telegram" -> TelegramScreen(goBack, startUris, tgTarget)
                     "manage" -> ManageScreen(
                         statusText = status,
@@ -136,6 +143,11 @@ class MainActivity : ComponentActivity() {
                             summary = ""
                             status = Lang.t("wa_opening")
                             addToWhatsApp(pack)
+                        },
+                        onEdit = { pack ->
+                            status = ""
+                            editTarget = pack
+                            mode = "edit"
                         },
                         onAddToSet = { ref ->
                             tgTarget = ref
@@ -192,6 +204,9 @@ class MainActivity : ComponentActivity() {
             }
             Button(onClick = { onPick("import") }, modifier = Modifier.fillMaxWidth().height(88.dp)) {
                 Text(Lang.t("imp_stickers"), style = MaterialTheme.typography.titleLarge)
+            }
+            Button(onClick = { onPick("download") }, modifier = Modifier.fillMaxWidth().height(88.dp)) {
+                Text(Lang.t("dl_stickers"), style = MaterialTheme.typography.titleLarge)
             }
             OutlinedButton(onClick = { onPick("manage") }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
                 Text(Lang.t("manage_stickers"), style = MaterialTheme.typography.titleMedium)
@@ -288,7 +303,7 @@ class MainActivity : ComponentActivity() {
 
     /** Takes a Telegram sticker pack link, downloads the pack and turns it into WhatsApp pack(s). */
     @Composable
-    private fun ImportScreen(initialLink: String, onBack: () -> Unit) {
+    private fun ImportScreen(initialLink: String, onBack: () -> Unit, onSetupBot: () -> Unit) {
         val prefs = remember { getSharedPreferences("telegram", Context.MODE_PRIVATE) }
         val token = remember { prefs.getString("token", "") ?: "" }
         var link by remember { mutableStateOf(initialLink) }
@@ -303,7 +318,10 @@ class MainActivity : ComponentActivity() {
             Text(Lang.t("imp_stickers"), style = MaterialTheme.typography.headlineMedium)
             Text(Lang.t("imp_intro"))
             Text(Lang.t("tg_vpn_note"), color = MaterialTheme.colorScheme.error)
-            if (token.isBlank()) Text(Lang.t("imp_need_bot"))
+            if (token.isBlank()) {
+                Text(Lang.t("imp_need_bot"))
+                Button(onClick = onSetupBot) { Text(Lang.t("gs_setup_now")) }
+            }
             OutlinedTextField(
                 link, { link = it },
                 label = { Text(Lang.t("imp_link")) },
@@ -339,6 +357,165 @@ class MainActivity : ComponentActivity() {
                 Button(onClick = { launchNext() }) { Text(Lang.t("imp_next", pending)) }
             }
         }
+    }
+
+
+    /** Add stickers to a pack made earlier, or remove some, then send the updated pack to WhatsApp. */
+    @Composable
+    private fun EditPackScreen(initial: StickerPack, onBack: () -> Unit) {
+        val store = remember { StickerStore(this@MainActivity) }
+        var pack by remember { mutableStateOf(initial) }
+        var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
+        val removed = remember { mutableStateListOf<String>() }
+        var busy by remember { mutableStateOf(false) }
+        val trims = remember { mutableStateMapOf<Uri, Trim>() }
+        val emojis = remember { mutableStateMapOf<Uri, String>() }
+        val captions = remember { mutableStateMapOf<Uri, String>() }
+        val scope = rememberCoroutineScope()
+
+        val kept = pack.stickers.count { it.file !in removed }
+        val total = kept + picked.size
+        val room = maxOf(0, 30 - kept)
+
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { list ->
+            picked = (picked + list).distinct().take(room)
+        }
+
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            TextButton(onClick = onBack) { Text(Lang.t("back")) }
+            Text(pack.name, style = MaterialTheme.typography.headlineMedium)
+            Text(Lang.t(if (pack.animated) "mg_animated" else "mg_static") + " - " + Lang.t("ed_total", total))
+            Text(Lang.t("ed_limits"))
+
+            Text(Lang.t("ed_current"), style = MaterialTheme.typography.titleLarge)
+            pack.stickers.forEachIndexed { i, sticker ->
+                val isRemoved = sticker.file in removed
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StickerThumb(File(store.packDir(pack.id), sticker.file))
+                    Column(Modifier.weight(1f)) {
+                        Text(Lang.t("ed_item", i + 1) + "  " + sticker.emoji.replace(",", " "))
+                        if (isRemoved) Text(Lang.t("ed_will_remove"), color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { if (isRemoved) removed.remove(sticker.file) else removed.add(sticker.file) },
+                    ) { Text(Lang.t(if (isRemoved) "ed_undo" else "ed_remove")) }
+                }
+            }
+
+            Text(Lang.t("ed_new"), style = MaterialTheme.typography.titleLarge)
+            Button(
+                enabled = !busy && room > 0,
+                onClick = { picker.launch(if (pack.animated) arrayOf("video/*", "image/*") else arrayOf("image/*")) },
+            ) { Text(Lang.t("choose_wa", picked.size)) }
+
+            if (picked.isNotEmpty()) {
+                StickerEditor(
+                    picked = picked,
+                    onPickedChange = { picked = it },
+                    animated = pack.animated,
+                    maxLengthMs = 9500L,
+                    trims = trims,
+                    emojis = emojis,
+                    captions = captions,
+                )
+            }
+
+            Button(
+                enabled = !busy && (picked.isNotEmpty() || removed.isNotEmpty()) && total in 3..30,
+                onClick = {
+                    busy = true
+                    status = Lang.t("starting")
+                    val uris = picked
+                    val emojiList = uris.map { emojis[it] ?: "" }
+                    val captionList = uris.map { captions[it] ?: "" }
+                    val trimMap = trims.toMap()
+                    val removedSet = removed.toSet()
+                    val current = pack
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { extendPack(current, removedSet, uris, emojiList, trimMap, captionList) }
+                        }
+                        busy = false
+                        result
+                            .onSuccess { updated ->
+                                pack = updated
+                                removed.clear()
+                                picked = emptyList()
+                                trims.clear()
+                                emojis.clear()
+                                captions.clear()
+                                queue.clear()
+                                pending = 0
+                                status = "$summary\n\n" + Lang.t("wa_opening")
+                                addToWhatsApp(updated)
+                            }
+                            .onFailure { status = Lang.t("error_with", it.message ?: it.javaClass.simpleName) }
+                    }
+                },
+            ) { Text(if (busy) Lang.t("working") else Lang.t("ed_save")) }
+
+            if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyLarge)
+        }
+    }
+
+    /**
+     * Adds new stickers to [pack] and drops the [removed] ones. The pack's version goes up so WhatsApp
+     * reloads it. Nothing is deleted until the new stickers converted well and the pack is still valid.
+     */
+    private fun extendPack(
+        pack: StickerPack,
+        removed: Set<String>,
+        uris: List<Uri>,
+        emojis: List<String>,
+        trims: Map<Uri, Trim>,
+        captions: List<String>,
+    ): StickerPack {
+        val store = StickerStore(this)
+        val dir = store.packDir(pack.id)
+        val added = ArrayList<Sticker>()
+        val skipped = ArrayList<String>()
+
+        fun cleanUp(file: File) {
+            file.delete()
+            File(dir, file.nameWithoutExtension + "_still.png").delete()
+        }
+
+        uris.forEachIndexed { i, uri ->
+            status = Lang.t("converting", i + 1, uris.size)
+            val file = File(dir, "sticker_" + UUID.randomUUID().toString().take(8) + ".webp")
+            val caption = captions.getOrNull(i) ?: ""
+            try {
+                if (pack.animated) {
+                    StickerConverter.convertAnimated(
+                        this, uri, file, trims[uri]?.startMs ?: 0L, trims[uri]?.lengthMs ?: 0L, caption,
+                    )
+                } else {
+                    StickerConverter.convertStatic(this, uri, file, caption)
+                }
+                StickerValidator.check(file, pack.animated)?.let { error(it) }
+                added.add(Sticker(file.name, Emoji.forWhatsApp(emojis.getOrNull(i) ?: "")))
+            } catch (e: Exception) {
+                cleanUp(file)
+                skipped.add(Lang.t("file_err", i + 1, e.message ?: e.javaClass.simpleName))
+            }
+        }
+
+        val all = pack.stickers.filter { it.file !in removed } + added
+        if (all.size !in 3..30) {
+            added.forEach { cleanUp(File(dir, it.file)) }
+            error(Lang.t("wa_few", all.size, skipped.joinToString("; ")))
+        }
+
+        removed.forEach { cleanUp(File(dir, it)) }
+        val updated = pack.copy(stickers = all, version = pack.version + 1)
+        store.save(updated)
+        summary = Lang.t("ed_updated", added.size, removed.size) +
+            (if (skipped.isNotEmpty()) Lang.t("skipped", skipped.size, skipped.joinToString("; ")) else "")
+        return updated
     }
 
     /** Opens WhatsApp for the next waiting pack. */
@@ -493,5 +670,20 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             status = Lang.t("wa_open_fail", e.message)
         }
+    }
+}
+
+/** Small preview of a sticker file (animated ones show nothing if the phone cannot decode them). */
+@Composable
+private fun StickerThumb(file: File) {
+    val bitmap = remember(file.path) {
+        runCatching {
+            BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = 4 })
+        }.getOrNull()
+    }
+    if (bitmap != null) {
+        Image(bitmap.asImageBitmap(), contentDescription = null, modifier = Modifier.size(56.dp))
+    } else {
+        Spacer(Modifier.size(56.dp))
     }
 }

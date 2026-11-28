@@ -763,6 +763,20 @@ object TelegramVideoEncoder {
 //  Screen
 // =====================================================================
 
+/** Finds a bot token (like 123456789:AAH...) in free text, e.g. a whole message copied from BotFather. */
+object BotToken {
+    private val pattern = Regex("""\d{6,}:[A-Za-z0-9_-]{30,}""")
+
+    fun find(text: String?): String? = text?.let { pattern.find(it)?.value }
+
+    fun fromClipboard(context: Context): String? {
+        val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val clip = manager.primaryClip ?: return null
+        if (clip.itemCount == 0) return null
+        return find(clip.getItemAt(0).coerceToText(context)?.toString())
+    }
+}
+
 fun openLink(context: Context, url: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
@@ -782,6 +796,7 @@ fun TelegramScreen(onBack: () -> Unit, initial: List<Uri> = emptyList(), target:
     var botName by remember { mutableStateOf(prefs.getString("bot", "") ?: "") }
     var setupOpen by remember { mutableStateOf(token.isBlank() || userId == 0L) }
     var setupStatus by remember { mutableStateOf("") }
+    var pendingBot by remember { mutableStateOf("") }
     var checking by remember { mutableStateOf(false) }
     var confirmDisconnect by remember { mutableStateOf(false) }
 
@@ -831,14 +846,33 @@ fun TelegramScreen(onBack: () -> Unit, initial: List<Uri> = emptyList(), target:
         Text(Lang.t("tg_vpn_note"), color = MaterialTheme.colorScheme.error)
 
         if (setupOpen) {
-            Text(Lang.t("tg_setup"))
+            Text(Lang.t("gs_intro"))
+
+            Text(Lang.t("gs_step1"))
+            Button(onClick = { openLink(context, "https://t.me/BotFather") }) { Text(Lang.t("gs_open_botfather")) }
+
+            Text(Lang.t("gs_step2"))
+            OutlinedButton(onClick = {
+                val found = BotToken.fromClipboard(context)
+                if (found != null) {
+                    token = found
+                    setupStatus = ""
+                } else {
+                    setupStatus = Lang.t("gs_no_token_clip")
+                }
+            }) { Text(Lang.t("gs_paste")) }
             OutlinedTextField(
-                token, { token = it.trim() },
+                token, { token = BotToken.find(it) ?: it.trim() },
                 label = { Text(Lang.t("bot_token")) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             )
+
+            Text(Lang.t("gs_step3"))
             Button(
                 enabled = token.isNotBlank() && !checking,
                 onClick = {
+                    if (BotToken.find(token) != token) {
+                        setupStatus = Lang.t("gs_bad_format")
+                    } else {
                     checking = true
                     setupStatus = Lang.t("tg_checking_token")
                     scope.launch {
@@ -863,7 +897,9 @@ fun TelegramScreen(onBack: () -> Unit, initial: List<Uri> = emptyList(), target:
                             .onSuccess { (uname, id) ->
                                 if (id == 0L) {
                                     setupStatus = Lang.t("tg_cant_see", uname)
+                                    pendingBot = uname
                                 } else {
+                                    pendingBot = ""
                                     prefs.edit().putString("token", token).putLong("userId", id)
                                         .putString("bot", uname).apply()
                                     userId = id
@@ -873,6 +909,7 @@ fun TelegramScreen(onBack: () -> Unit, initial: List<Uri> = emptyList(), target:
                                 }
                             }
                             .onFailure { setupStatus = tgErrorText(it) }
+                    }
                     }
                 },
             ) { Text(if (checking) Lang.t("checking") else Lang.t("tg_save")) }
@@ -885,6 +922,9 @@ fun TelegramScreen(onBack: () -> Unit, initial: List<Uri> = emptyList(), target:
                 }) { Text(Lang.t("cancel")) }
             }
             if (setupStatus.isNotBlank()) Text(setupStatus)
+            if (pendingBot.isNotBlank()) {
+                Button(onClick = { openLink(context, "https://t.me/$pendingBot") }) { Text(Lang.t("gs_open_bot", pendingBot)) }
+            }
         } else {
             Text(Lang.t("bot", botName))
             Row {

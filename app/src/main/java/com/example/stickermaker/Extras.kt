@@ -262,6 +262,7 @@ fun ManageScreen(
     statusText: String,
     onBack: () -> Unit,
     onReadd: (StickerPack) -> Unit,
+    onEdit: (StickerPack) -> Unit,
     onAddToSet: (TgSetRef) -> Unit,
 ) {
     val context = LocalContext.current
@@ -274,6 +275,7 @@ fun ManageScreen(
     var setToDelete by remember { mutableStateOf<TgSetRef?>(null) }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    val saveGate = rememberSaveGate { message = Lang.t("dl_no_permission") }
 
     packToDelete?.let { pack ->
         AlertDialog(
@@ -346,6 +348,26 @@ fun ManageScreen(
                         Button(onClick = { onReadd(pack) }) { Text(Lang.t("mg_readd")) }
                         TextButton(onClick = { packToDelete = pack }) { Text(Lang.t("mg_delete")) }
                     }
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            saveGate {
+                                busy = true
+                                message = Lang.t("dl_saving")
+                                scope.launch {
+                                    val r = withContext(Dispatchers.IO) {
+                                        runCatching { StickerSaver.savePack(context, store, pack) }
+                                    }
+                                    busy = false
+                                    message = r.fold(
+                                        { it.text() },
+                                        { Lang.t("error_with", it.message ?: it.javaClass.simpleName) },
+                                    )
+                                }
+                            }
+                        },
+                    ) { Text(Lang.t("dl_save_pack")) }
+                    Button(enabled = !busy, onClick = { onEdit(pack) }) { Text(Lang.t("mg_edit")) }
                 }
             }
         }
